@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: practice-desk
+    runtime: node
+    plan: free
+    buildCommand: npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: 22.18.0
+      - key: JWT_SECRET
+        generateValue: true
+      - key: DATABASE_URL
+        sync: false
+      - key: SARVAM_API_KEY
+        sync: false
+      - key: SEED_DEMO
+        value: "true"
+      - key: SEED_PASSWORD
+        sync: false
+      - key: DEMO_FAULTS
+        value: "true"

@@ -1,0 +1,76 @@
+const crypto = require('node:crypto');
+const db = require('../db');
+const { isUuid } = require('../middleware/access');
+
+const clean = (v) => (typeof v === 'string' ? v.trim().slice(0, 100) : '');
+
+async function createClient(req, res) {
+  const name = clean(req.body?.name);
+  if (!name) return res.status(400).json({ error: 'Client name is required' });
+  const client = await db.one(
+    'INSERT INTO clients (firm_id, name) VALUES ($1,$2) ON CONFLICT (firm_id, name) DO NOTHING RETURNING id, name',
+    [req.firmId, name],
+  );
+  if (!client) return res.status(409).json({ error: 'A client with this name already exists' });
+  res.status(201).json(client);
+}
+
+async function listMembers(req, res) {
+  const members = await db.all(
+    `SELECT u.id, u.name, u.email, m.role,
+            COALESCE(array_agg(a.client_id) FILTER (WHERE a.client_id IS NOT NULL), '{}') AS client_ids
+       FROM memberships m
+       JOIN users u ON u.id = m.user_id
+       LEFT JOIN assignments a ON a.user_id = u.id
+             AND a.client_id IN (SELECT id FROM clients WHERE firm_id = $1)
+      WHERE m.firm_id = $1
+      GROUP BY u.id, u.name, u.email, m.role
+      ORDER BY u.name`,
+    [req.firmId],
+  );
+  res.json(members);
+}
+
+async function createInvite(req, res) {
+  const email = clean(req.body?.email).toLowerCase();
+  const role = req.body?.role;
+  const clientId = req.body?.clientId || null;
+  if (!/^\S+@\S+\.\S+$/.test(email)) return res.status(400).json({ error: 'A valid email is required' });
+  if (!['admin', 'accountant', 'client'].includes(role)) return res.status(400).json({ error: 'Unknown role' });
+  if (role === 'admin' && req.role !== 'owner') return res.status(403).json({ error: 'Only the owner can invite admins' });
+  if (role === 'client' && !clientId) return res.status(400).json({ error: 'A client user needs a client workspace' });
+  if (clientId && !(isUuid(clientId) && (await db.one('SELECT 1 FROM clients WHERE id=$1 AND firm_id=$2', [clientId, req.firmId])))) {
+    return res.status(404).json({ error: 'Not found' });
+  }
+  const token = crypto.randomBytes(24).toString('hex');
+  await db.query(
+    "INSERT INTO invites (token, firm_id, email, role, client_id, expires_at) VALUES ($1,$2,$3,$4,$5, now() + interval '7 days')",
+    [token, req.firmId, email, role, clientId],
+  );
+  res.status(201).json({ inviteToken: token, email, role });
+}
+
+async function setAssignment(req, res) {
+  const { clientId, userId, assigned } = req.body ?? {};
+  if (!isUuid(clientId) || !isUuid(userId)) return res.status(400).json({ error: 'clientId and userId are required' });
+  const member = await db.one(
+    `SELECT m.role FROM clients c JOIN memberships m ON m.firm_id=c.firm_id
+      WHERE c.id=$1 AND c.firm_id=$2 AND m.user_id=$3`,
+    [clientId, req.firmId, userId],
+  );
+  if (!member) return res.status(404).json({ error: 'Not found' });
+  if (assigned === false) {
+    await db.query('DELETE FROM assignments WHERE client_id=$1 AND user_id=$2', [clientId, userId]);
+  } else {
+    if (member.role === 'client' && (await db.one(
+      'SELECT 1 FROM assignments a JOIN clients c ON c.id=a.client_id WHERE a.user_id=$1 AND c.firm_id=$2 AND c.id<>$3',
+      [userId, req.firmId, clientId],
+    ))) {
+      return res.status(400).json({ error: 'A client user can belong to only one workspace' });
+    }
+    await db.query('INSERT INTO assignments (client_id, user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [clientId, userId]);
+  }
+  res.json({ ok: true });
+}
+
+module.exports = { createClient, listMembers, createInvite, setAssignment };

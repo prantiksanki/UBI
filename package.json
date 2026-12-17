@@ -1,0 +1,11 @@
+{
+  "name": "practice-desk",
+  "private": true,
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "build": "npm ci --prefix Backend --omit=dev && npm ci --prefix Frontend --include=dev && npm run build --prefix Frontend",
+    "start": "node Backend/index.js",
+    "dev": "npm run dev --prefix Backend",
+    "test": "npm test --prefix Backend"
+  }
+}
