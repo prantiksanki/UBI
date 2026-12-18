@@ -33,7 +33,10 @@ export default function ImportZip({ firm, onDone }) {
       // If some folders are named "Client_...", those are the clients; otherwise every folder is offered.
       const marked = preview.folders.some((f) => /^client/i.test(f.path.split('/').at(-1)))
       setFile(picked)
-      setFolders(preview.folders.map((f) => ({ ...f, name: f.suggestedName, on: marked ? /^client/i.test(f.path.split('/').at(-1)) : true })))
+      // A folder inside another listed folder (like an edge-case subfolder) is not a client unless asked for.
+      const paths = new Set(preview.folders.map((f) => f.path))
+      const nested = (path) => paths.has(path.split('/').slice(0, -1).join('/'))
+      setFolders(preview.folders.map((f) => ({ ...f, name: f.suggestedName, on: marked ? /^client/i.test(f.path.split('/').at(-1)) : !nested(f.path) })))
       if (!preview.folders.length) setError('No folders with documents were found in this ZIP. Put files inside folders named after the clients.')
     } catch (err) {
       setError(err.message)

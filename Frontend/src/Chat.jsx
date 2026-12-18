@@ -195,6 +195,7 @@ export default function Chat({ client, docs, refresh, onView }) {
                         <details><summary>Surrounding text</summary><pre>{e.context}</pre></details>
                       </div>
                     ))}
+                    <small className="muted">Evidence {t.answer.cache?.status} (index v{t.answer.cache?.indexVersion})</small>
                   </details>
                 )}
               </div>
