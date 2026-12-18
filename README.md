@@ -2,6 +2,10 @@
 
 Document intelligence for accounting practices: firms upload client paperwork and ask questions answered with page citations.
 
+## Demo
+
+- Demo link: https://drive.google.com/file/d/10ZHUeTKo0t6H1DUm1kBIr4YQoFddXDCy/view?usp=sharing
+
 ## Run locally (Node 22.13+)
 
 ```bash
