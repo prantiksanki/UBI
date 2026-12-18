@@ -41,8 +41,8 @@ export default function Auth({ onDone, startWithSignup = false }) {
       before={signup && <Field label="Your name" name="name" autoComplete="name" />}
       after={signup && !invite && <Field label="Practice name" name="firmName" placeholder="e.g. Northwind Accounting" />}
       error={error}
-      switchPrompt={signup ? 'Already have an account?' : 'New here?'}
-      switchLabel={signup ? 'Sign in' : 'Create a new practice'}
+      switchPrompt=''
+      switchLabel={signup ? 'I already have an account' : 'Create a new practice'}
       onSwitch={() => { setSignup(!signup); setError('') }}
       onSubmit={submit}
     />

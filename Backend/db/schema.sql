@@ -91,6 +91,25 @@ CREATE TABLE IF NOT EXISTS messages (
   answer jsonb NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now()
 );
+-- A conversation is one chat thread of one user inside one client workspace.
+CREATE TABLE IF NOT EXISTS conversations (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  client_id uuid NOT NULL REFERENCES clients ON DELETE CASCADE,
+  user_id uuid NOT NULL REFERENCES users ON DELETE CASCADE,
+  title text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS conversations_owner ON conversations (client_id, user_id, updated_at DESC);
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS conversation_id uuid REFERENCES conversations ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS messages_conversation ON messages (conversation_id, id);
+-- Questions asked before conversations existed are gathered into one thread each. Safe to repeat.
+INSERT INTO conversations (client_id, user_id, title, created_at, updated_at)
+  SELECT client_id, user_id, 'Earlier questions', min(created_at), max(created_at)
+    FROM messages WHERE conversation_id IS NULL GROUP BY client_id, user_id;
+UPDATE messages m SET conversation_id = c.id FROM conversations c
+  WHERE m.conversation_id IS NULL AND c.client_id = m.client_id AND c.user_id = m.user_id AND c.title = 'Earlier questions';
+
 CREATE TABLE IF NOT EXISTS search_cache (
   key text PRIMARY KEY,
   client_id uuid NOT NULL REFERENCES clients ON DELETE CASCADE,
@@ -110,4 +129,5 @@ ALTER TABLE documents ENABLE ROW LEVEL SECURITY;
 ALTER TABLE pages ENABLE ROW LEVEL SECURITY;
 ALTER TABLE chunks ENABLE ROW LEVEL SECURITY;
 ALTER TABLE messages ENABLE ROW LEVEL SECURITY;
+ALTER TABLE conversations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE search_cache ENABLE ROW LEVEL SECURITY;

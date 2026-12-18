@@ -2,6 +2,7 @@ const crypto = require('node:crypto');
 const db = require('../db');
 const config = require('../config');
 const worker = require('../services/worker');
+const archive = require('../services/archive');
 const { isUuid, notFound } = require('../middleware/access');
 
 const SUMMARY = `id, filename, mime, size, status, stage, failed_stage, error, attempts, page_count,
@@ -43,11 +44,31 @@ async function storeFile(client, file) {
   });
 }
 
+// A ZIP is opened and each document inside is stored like a file of its own.
+async function storeAll(client, files) {
+  const results = [];
+  for (const file of files) {
+    const name = Buffer.from(file.originalname, 'latin1').toString('utf8');
+    if (archive.isZip(file.buffer)) {
+      const { files: inner, skipped } = archive.expand(file.buffer);
+      for (const s of skipped) results.push({ filename: s.path ? `${name} › ${s.path}` : name, accepted: false, error: s.reason });
+      for (const entry of inner) {
+        const stored = await storeFile(client, { originalname: Buffer.from(entry.path.split('/').pop(), 'utf8').toString('latin1'), buffer: entry.buffer, size: entry.buffer.length });
+        results.push({ ...stored, filename: `${name} › ${stored.filename}` });
+      }
+    } else if (file.size > config.limits.fileBytes) {
+      results.push({ filename: name, accepted: false, error: `Larger than ${config.limits.fileBytes / 1024 / 1024} MB` });
+    } else {
+      results.push(await storeFile(client, file));
+    }
+  }
+  return results;
+}
+
 // Answers as soon as the bytes are stored; the worker does the reading.
 async function upload(req, res) {
   if (!req.files?.length) return res.status(400).json({ error: 'No files received' });
-  const results = [];
-  for (const file of req.files) results.push(await storeFile(req.workspace, file));
+  const results = await storeAll(req.workspace, req.files);
   worker.wake();
   res.status(results.some((r) => r.accepted) ? 202 : 400).json({ results });
 }
@@ -119,4 +140,4 @@ async function remove(req, res) {
   res.json({ ok: true });
 }
 
-module.exports = { upload, list, detail, exportJson, original, retry, remove };
+module.exports = { storeAll, upload, list, detail, exportJson, original, retry, remove };

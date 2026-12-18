@@ -23,7 +23,7 @@ if (fs.existsSync(web)) {
 app.use((err, req, res, next) => {
   if (err.name === 'MulterError') {
     return res.status(400).json({
-      error: err.code === 'LIMIT_FILE_SIZE' ? 'A file is larger than 15 MB' : 'Too many files in one upload (maximum 20)',
+      error: err.code === 'LIMIT_FILE_SIZE' ? 'The upload is larger than 60 MB (a single document can be up to 15 MB)' : 'Too many files in one upload (maximum 20)',
     });
   }
   if (err.type === 'entity.parse.failed') return res.status(400).json({ error: 'Invalid JSON' });

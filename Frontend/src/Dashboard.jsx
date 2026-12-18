@@ -23,7 +23,7 @@ function lastWeek(docs) {
   })
 }
 
-export default function Dashboard({ client, firm, user }) {
+export default function Dashboard({ client, firm, user, page, setPage }) {
   const [docs, setDocs] = useState([])
   const [error, setError] = useState('')
   const [viewing, setViewing] = useState(null) // { id, page, anchor }
@@ -49,12 +49,6 @@ export default function Dashboard({ client, firm, user }) {
     ['Queued', 'Waiting their turn', docs.filter((d) => d.status === 'queued').length],
     ['Failed', 'Can be retried', docs.filter((d) => d.status === 'failed').length],
   ]
-
-  const open = (selector) => {
-    const el = document.querySelector(selector)
-    el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-    return el
-  }
 
   const cards = [
     {
@@ -98,7 +92,7 @@ export default function Dashboard({ client, firm, user }) {
           </p>
           <button
             className="btn light"
-            onClick={() => (attention.length ? setViewing({ id: attention[0].id }) : open('#card-documents'))}
+            onClick={() => (attention.length ? setViewing({ id: attention[0].id }) : setPage('documents'))}
           >
             {attention.length ? 'Review now' : 'Go to upload'}
           </button>
@@ -144,25 +138,36 @@ export default function Dashboard({ client, firm, user }) {
         </section>
       ),
     },
-    { id: 'documents', span: 6, label: 'documents', node: <Documents client={client} docs={docs} refresh={refresh} onView={setViewing} /> },
-    { id: 'chat', span: 6, label: 'chat', node: <Chat client={client} docs={docs} onView={setViewing} /> },
   ]
 
+  const title = { dashboard: null, documents: 'Documents', chat: 'Chatbot' }[page]
+
   return (
-    <main>
-      <header className="hello">
-        <div>
-          <h1>{greeting()}, <em>{user.name.split(' ')[0]}.</em></h1>
-          <p>{client.name} · {firm.name}</p>
-        </div>
-        <div className="row">
-          <button className="btn outline" onClick={() => open('.dropzone input')?.click()}>Upload files</button>
-          <button className="btn light" onClick={() => open('.composer input')?.focus()}>Ask UBI</button>
-        </div>
-      </header>
+    <main key={page} className={page === 'chat' ? 'full' : ''}>
+      {page === 'chat' ? null : page === 'dashboard' ? (
+        <header className="hello">
+          <div>
+            <h1>{greeting()}, <em>{user.name.split(' ')[0]}.</em></h1>
+            <p>{client.name} · {firm.name}</p>
+          </div>
+          <div className="row">
+            <button className="btn outline" onClick={() => setPage('documents')}>Upload files</button>
+            <button className="btn light" onClick={() => setPage('chat')}>Ask UBI</button>
+          </div>
+        </header>
+      ) : (
+        <header className="hello">
+          <div>
+            <h1><em>{title}</em></h1>
+            <p>{client.name} · {firm.name}</p>
+          </div>
+        </header>
+      )}
 
       {error && <p className="alert error">{error}</p>}
-      <MovableGrid cards={cards} />
+      {page === 'dashboard' && <MovableGrid cards={cards} />}
+      {page === 'documents' && <Documents client={client} docs={docs} refresh={refresh} onView={setViewing} />}
+      {page === 'chat' && <Chat client={client} docs={docs} refresh={refresh} onView={setViewing} />}
       {viewing && <Viewer key={viewing.id} client={client} target={viewing} docs={docs} onClose={() => setViewing(null)} />}
     </main>
   )

@@ -34,7 +34,7 @@ function session() {
     });
     cookie = res.headers.get('set-cookie')?.split(';')[0] ?? cookie;
     const type = res.headers.get('content-type') ?? '';
-    return { status: res.status, body: type.includes('json') ? await res.json() : await res.arrayBuffer() };
+    return { status: res.status, body: type.includes('application/json') ? await res.json() : await res.arrayBuffer() };
   };
 }
 

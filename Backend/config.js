@@ -22,6 +22,7 @@ module.exports = {
   seedPassword: env.SEED_PASSWORD || '',
   limits: {
     fileBytes: 15 * 1024 * 1024,
+    zipBytes: 60 * 1024 * 1024,
     filesPerRequest: 20,
     pdfPages: 60,
     pdfsPerClient: 50,

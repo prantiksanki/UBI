@@ -4,6 +4,7 @@ import { api } from './api'
 
 const LABEL = { queued: 'Queued', processing: 'Processing', ready: 'Ready', failed: 'Failed' }
 
+
 export default function Documents({ client, docs, refresh, onView }) {
   const [results, setResults] = useState([])
   const [busy, setBusy] = useState(false)
@@ -49,13 +50,13 @@ export default function Documents({ client, docs, refresh, onView }) {
         <input
           type="file"
           multiple
-          accept=".pdf,.png,.jpg,.jpeg"
+          accept=".pdf,.png,.jpg,.jpeg,.zip"
           disabled={busy}
           onChange={(e) => { upload([...e.target.files]); e.target.value = '' }}
         />
         {busy ? <LoaderCircle className="spin" size={26} /> : <CloudUpload size={26} />}
         <strong>{busy ? 'Uploading…' : 'Drop files here or click to browse'}</strong>
-        <small>PDF, PNG or JPEG · 15 MB and 60 pages each · 20 per batch · 50 PDFs per client</small>
+        <small>PDF, PNG, JPEG or a ZIP of them · 15 MB and 60 pages each · 50 PDFs per client</small>
       </label>
 
       {error && <p className="alert error">{error}</p>}

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Copy, Link2, Plus } from 'lucide-react'
+import { Copy, Link2, Plus, Trash2 } from 'lucide-react'
 import { api } from './api'
 import { initials } from './initials'
+import ImportZip from './ImportZip'
 
 export default function Team({ firm, onChange }) {
   const [members, setMembers] = useState([])
@@ -19,6 +20,17 @@ export default function Team({ firm, onChange }) {
       setMessage(data.inviteToken
         ? { tone: 'success', text: `Invite link for ${data.email}`, link: `${window.location.origin}/?invite=${data.inviteToken}` }
         : { tone: 'success', text: 'Saved' })
+      await load()
+      onChange()
+    } catch (e) {
+      fail(e)
+    }
+  }
+
+  async function remove(clientId) {
+    try {
+      await api(`/firms/${firm.id}/clients/${clientId}`, { method: 'DELETE' })
+      setMessage({ tone: 'success', text: 'Client deleted' })
       await load()
       onChange()
     } catch (e) {
@@ -52,6 +64,8 @@ export default function Team({ firm, onChange }) {
         </div>
       )}
 
+      <ImportZip firm={firm} onDone={onChange} />
+
       <div className="columns">
         <form className="card" onSubmit={submit('clients')}>
           <h3>New client workspace</h3>
@@ -60,6 +74,24 @@ export default function Team({ firm, onChange }) {
             <input name="name" placeholder="Client name" required aria-label="Client name" />
             <button className="btn primary"><Plus size={15} /> Create client</button>
           </div>
+          {firm.clients.length > 0 && (
+            <ul className="client-list">
+              {firm.clients.map((c) => (
+                <li key={c.id}>
+                  <span className="truncate">{c.name}</span>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    aria-label={`Delete client ${c.name}`}
+                    title="Delete this client and everything in it"
+                    onClick={() => window.confirm(`Delete "${c.name}" with all its documents and chats? This cannot be undone.`) && remove(c.id)}
+                  >
+                    <Trash2 size={16} />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
         </form>
 
         <form className="card" onSubmit={submit('invites')}>

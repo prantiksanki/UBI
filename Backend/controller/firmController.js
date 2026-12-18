@@ -1,4 +1,7 @@
 const crypto = require('node:crypto');
+const archive = require('../services/archive');
+const worker = require('../services/worker');
+const { storeAll } = require('./documentController');
 const db = require('../db');
 const { isUuid } = require('../middleware/access');
 
@@ -73,4 +76,101 @@ async function setAssignment(req, res) {
   res.json({ ok: true });
 }
 
-module.exports = { createClient, listMembers, createInvite, setAssignment };
+// Imports documents from a ZIP into client workspaces, one client per folder.
+//  - preview: lists the folders that hold files, so the person can pick which are clients.
+//  - plan: [{ folder, client }]: the chosen folders and the client name for each.
+//  - neither: each top-level folder is a client (a single wrapper folder around client folders is ignored).
+const MAX_NEW_CLIENTS = 20;
+const tidyName = (folder) => folder.replace(/^client[_\s-]+/i, '').replace(/[_]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+const dirOf = (p) => p.split('/').slice(0, -1).join('/');
+const baseOf = (p) => p.split('/').at(-1);
+
+async function importZip(req, res) {
+  const file = req.file;
+  if (!file || !archive.isZip(file.buffer)) return res.status(400).json({ error: 'Upload a ZIP file' });
+  const { files, skipped } = archive.expand(file.buffer);
+  const entries = files.map((e) => ({ ...e, dir: dirOf(e.path), base: baseOf(e.path) }));
+
+  if (req.body?.preview) {
+    const known = await db.all('SELECT name FROM clients WHERE firm_id=$1', [req.firmId]);
+    const names = new Set(known.map((c) => c.name.toLowerCase()));
+    const byDir = new Map();
+    for (const e of entries.filter((x) => x.dir)) byDir.set(e.dir, [...(byDir.get(e.dir) ?? []), e]);
+    const folders = [...byDir].map(([path, list]) => ({
+      path,
+      files: list.length,
+      suggestedName: tidyName(path.split('/').at(-1)),
+      exists: names.has(tidyName(path.split('/').at(-1)).toLowerCase()),
+      sample: list.slice(0, 3).map((x) => x.base),
+    })).sort((x, y) => x.path.localeCompare(y.path));
+    return res.json({ folders, looseFiles: entries.filter((x) => !x.dir).length, skipped: skipped.length });
+  }
+
+  const results = skipped.map((s) => ({ client: null, filename: s.path || file.originalname, accepted: false, error: s.reason }));
+  const groups = new Map(); // client name -> entries
+  const add = (name, list) => groups.set(name, [...(groups.get(name) ?? []), ...list]);
+
+  let plan = null;
+  if (req.body?.plan) {
+    try { plan = JSON.parse(req.body.plan); } catch { return res.status(400).json({ error: 'The import plan could not be read' }); }
+    if (!Array.isArray(plan) || plan.length > 100 || plan.some((p) => typeof p?.folder !== 'string' || typeof p?.client !== 'string')) {
+      return res.status(400).json({ error: 'The import plan is not valid' });
+    }
+  }
+
+  if (plan) {
+    for (const p of plan) {
+      const name = tidyName(p.client);
+      const list = entries.filter((e) => e.dir === p.folder);
+      if (!name) results.push(...list.map((e) => ({ client: null, filename: e.path, accepted: false, error: 'No client name given' })));
+      else add(name, list);
+    }
+  } else {
+    // A single outer folder that only holds the client folders (like "demo-files/Juniper/...") is not a client.
+    const parts = entries.map((e) => ({ ...e, segments: e.path.split('/').filter(Boolean) }));
+    const known = await db.all('SELECT name FROM clients WHERE firm_id=$1', [req.firmId]);
+    const names = new Set(known.map((c) => c.name.toLowerCase()));
+    const tops = new Set(parts.map((p) => p.segments[0]));
+    if (tops.size === 1 && parts.every((p) => p.segments.length >= 3)) {
+      const inner = new Set(parts.map((p) => p.segments[1]));
+      if (!names.has(tidyName([...tops][0]).toLowerCase()) && inner.size >= 2) for (const p of parts) p.segments.shift();
+    }
+    for (const p of parts) {
+      if (p.segments.length < 2) results.push({ client: null, filename: p.path, accepted: false, error: 'Put documents in a folder named after the client' });
+      else add(tidyName(p.segments[0]), [p]);
+    }
+  }
+
+  const known = await db.all('SELECT id, name FROM clients WHERE firm_id=$1', [req.firmId]);
+  const byName = new Map(known.map((c) => [c.name.toLowerCase(), c]));
+  let created = 0;
+  for (const [name, list] of groups) {
+    let client = byName.get(name.toLowerCase());
+    if (!client) {
+      if (created >= MAX_NEW_CLIENTS) {
+        for (const e of list) results.push({ client: name, filename: e.path, accepted: false, error: `Only ${MAX_NEW_CLIENTS} new clients can be created per import` });
+        continue;
+      }
+      client = (await db.query('INSERT INTO clients (firm_id, name) VALUES ($1,$2) ON CONFLICT (firm_id, name) DO UPDATE SET name=EXCLUDED.name RETURNING id, name', [req.firmId, name])).rows[0];
+      byName.set(name.toLowerCase(), client);
+      created++;
+    }
+    const stored = await storeAll(
+      { id: client.id, firm_id: req.firmId },
+      list.map((e) => ({ originalname: Buffer.from(e.base ?? e.segments.at(-1), 'utf8').toString('latin1'), buffer: e.buffer, size: e.buffer.length })),
+    );
+    for (const r of stored) results.push({ client: client.name, ...r });
+  }
+  worker.wake();
+  res.status(results.some((r) => r.accepted) ? 202 : 400).json({ results, createdClients: created });
+}
+
+// Removing a client removes its documents, chats and access. Only the firm's own clients can be removed.
+async function deleteClient(req, res) {
+  const { clientId } = req.params;
+  const gone = isUuid(clientId) && (await db.one('DELETE FROM clients WHERE id=$1 AND firm_id=$2 RETURNING id', [clientId, req.firmId]));
+  if (!gone) return res.status(404).json({ error: 'Not found' });
+  res.json({ ok: true });
+}
+
+module.exports = { deleteClient, importZip, createClient, listMembers, createInvite, setAssignment };

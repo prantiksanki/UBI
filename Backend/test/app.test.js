@@ -132,6 +132,149 @@ test('"who is the supplier" finds the name printed at the top of the bill', asyn
   assert.match(a.evidence[0].passage, /Borealis Metals/);
 });
 
+test('filler words do not stop a question from matching', async () => {
+  const a = await ask(north.call, meridian, 'is there anything in Borealis ???');
+  assert.equal(a.found, true);
+  assert.match(a.evidence[0].passage, /Borealis Metals/);
+});
+
+test('a question that names a file finds it even when the name is not in its text', async () => {
+  await h.upload(harbor.call, harbor.clients.Cedar, [['dsd-notes.pdf', await h.pdf([...agreement, ['Schedule of fees applies.']])]]);
+  await h.drain();
+  const a = await ask(harbor.call, harbor.clients.Cedar, 'what is the DSD notes ??');
+  assert.equal(a.found, true);
+  assert.equal(a.evidence[0].filename, 'dsd-notes.pdf');
+});
+
+test('a greeting gets a helpful reply, not "Not found"', async () => {
+  const a = await ask(harbor.call, harbor.clients.Cedar, 'hey hii');
+  assert.equal(a.found, false);
+  assert.match(a.answer, /Ask me anything/);
+});
+
+test('chat threads: new chat, history, and nobody else can open them', async () => {
+  const first = await north.call('POST', `/api/clients/${meridian}/chat`, { question: 'Who is the supplier?' });
+  const id = first.body.conversation.id;
+  assert.match(first.body.conversation.title, /supplier/);
+  // A follow-up joins the same thread; a question without an id starts another.
+  await north.call('POST', `/api/clients/${meridian}/chat`, { question: 'What is the total?', conversationId: id });
+  const other = await north.call('POST', `/api/clients/${meridian}/chat`, { question: 'Anything about Borealis?' });
+  assert.notEqual(other.body.conversation.id, id);
+
+  const list = (await north.call('GET', `/api/clients/${meridian}/conversations`)).body;
+  assert.ok(list.length >= 2);
+  const thread = (await north.call('GET', `/api/clients/${meridian}/conversations/${id}`)).body;
+  assert.deepEqual(thread.messages.map((m) => m.question), ['Who is the supplier?', 'What is the total?']);
+
+  // Another user of the same firm, another firm, and another client all get "not found".
+  const hari = harbor.call;
+  assert.equal((await hari('GET', `/api/clients/${meridian}/conversations/${id}`)).status, 404);
+  assert.equal((await north.call('GET', `/api/clients/${juniper}/conversations/${id}`)).status, 404);
+  assert.equal((await north.call('POST', `/api/clients/${juniper}/chat`, { question: 'steel', conversationId: id })).status, 404);
+
+  assert.equal((await north.call('DELETE', `/api/clients/${meridian}/conversations/${id}`)).status, 200);
+  assert.equal((await north.call('GET', `/api/clients/${meridian}/conversations/${id}`)).status, 404);
+});
+
+test('a streamed question reports each step, then the answer', async () => {
+  const res = await north.call('POST', `/api/clients/${meridian}/chat`, { question: 'Who is the supplier?', stream: true });
+  const events = new TextDecoder().decode(res.body).trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(events[0].stage, 'search');
+  const last = events.at(-1);
+  assert.equal(last.result.found, true);
+  assert.ok(last.result.conversation.id);
+});
+
+test('a ZIP is imported by client folder, and a ZIP can be uploaded into one client', async () => {
+  const { zipSync } = require('fflate');
+  const bill = new Uint8Array(await h.pdf(invoice('Zip Supplier One')));
+  const terms = new Uint8Array(await h.pdf(agreement));
+  const zip = zipSync({
+    'Zip Client A/bill.pdf': bill,
+    'Zip Client A/notes.txt': new Uint8Array(Buffer.from('not a document')),
+    'Zip_Client_B/terms.pdf': terms,
+    'loose.pdf': bill,
+    '__MACOSX/._junk.pdf': new Uint8Array(4),
+  });
+  const send = (url, name) => {
+    const form = new FormData();
+    form.append(name, new Blob([zip]), 'fixtures.zip');
+    return north.call('POST', url, form);
+  };
+
+  const res = await send(`/api/firms/${north.firmId}/import`, 'file');
+  assert.equal(res.status, 202);
+  assert.equal(res.body.createdClients, 2);
+  const r = res.body.results;
+  assert.ok(r.some((x) => x.client === 'Zip Client A' && x.filename === 'bill.pdf' && x.accepted));
+  assert.ok(r.some((x) => x.client === 'Zip Client B' && x.filename === 'terms.pdf' && x.accepted), 'underscores in a folder name become spaces');
+  assert.ok(r.some((x) => /notes\.txt/.test(x.filename) && !x.accepted));
+  assert.ok(r.some((x) => x.filename === 'loose.pdf' && !x.accepted && /folder/.test(x.error)));
+  assert.ok(!r.some((x) => /MACOSX/.test(x.filename)));
+
+  // Importing the same ZIP again adds nothing: same clients, duplicate documents.
+  const again = await send(`/api/firms/${north.firmId}/import`, 'file');
+  assert.equal(again.body.createdClients, 0);
+  assert.ok(again.body.results.filter((x) => x.accepted).every((x) => x.duplicate));
+
+  // A ZIP uploaded into one client's workspace is opened too.
+  const into = await send(`/api/clients/${meridian}/documents`, 'files');
+  assert.ok(into.body.results.some((x) => x.filename === 'fixtures.zip › bill.pdf' && x.accepted));
+  assert.ok(into.body.results.some((x) => /notes\.txt/.test(x.filename) && !x.accepted));
+
+  // Not a ZIP, and another firm's admin cannot import into this firm.
+  const plain = new FormData();
+  plain.append('file', new Blob(['hello']), 'a.zip');
+  assert.equal((await north.call('POST', `/api/firms/${north.firmId}/import`, plain)).status, 400);
+  assert.equal((await send(`/api/firms/${north.firmId}/import`, 'file').then(() => harbor.call('POST', `/api/firms/${north.firmId}/import`, (() => { const f = new FormData(); f.append('file', new Blob([zip]), 'x.zip'); return f; })()))).status, 404);
+});
+
+test('a ZIP with its own layout: preview the folders, then import only the chosen ones', async () => {
+  const { zipSync } = require('fflate');
+  const bill = new Uint8Array(await h.pdf(invoice('Plan Supplier')));
+  const zip = zipSync({
+    'Pack/1_Firm_A/Client_Kestrel_Stagecraft/k1.pdf': bill,
+    'Pack/2_Firm_B/Client_Saffron_Orchard_Foods/s1.pdf': new Uint8Array(await h.pdf(agreement)),
+    'Pack/3_Edge_cases/x1.pdf': new Uint8Array(Buffer.from('%PDF-1.7 broken')),
+    'Pack/answer-key.pdf': bill,
+  });
+  const form = (extra) => {
+    const f = new FormData();
+    f.append('file', new Blob([zip]), 'pack.zip');
+    for (const [k, v] of Object.entries(extra)) f.append(k, v);
+    return f;
+  };
+  const url = `/api/firms/${north.firmId}/import`;
+
+  const preview = (await north.call('POST', url, form({ preview: '1' }))).body;
+  assert.ok(preview.folders.some((x) => x.suggestedName === 'Kestrel Stagecraft' && x.files === 1));
+  assert.equal(preview.looseFiles, 0);
+  assert.ok(preview.folders.some((x) => x.path === 'Pack' && x.files === 1), 'a folder holding a loose file is listed too');
+  // A preview changes nothing.
+  assert.equal((await north.call('GET', '/api/auth/me')).body.firms.find((f) => f.id === north.firmId).clients.some((c) => c.name === 'Kestrel Stagecraft'), false);
+
+  const plan = [{ folder: 'Pack/1_Firm_A/Client_Kestrel_Stagecraft', client: 'Kestrel Stagecraft' }];
+  const res = await north.call('POST', url, form({ plan: JSON.stringify(plan) }));
+  assert.equal(res.status, 202);
+  assert.equal(res.body.createdClients, 1);
+  assert.deepEqual(res.body.results.map((x) => [x.client, x.filename, x.accepted]), [['Kestrel Stagecraft', 'k1.pdf', true]]);
+  // The other firm's folder and the edge cases were not chosen, so they were not imported.
+  const clients = (await north.call('GET', '/api/auth/me')).body.firms.find((f) => f.id === north.firmId).clients.map((c) => c.name);
+  assert.ok(!clients.includes('Saffron Orchard Foods') && !clients.includes('3 Edge cases'));
+  assert.equal((await north.call('POST', url, form({ plan: 'not json' }))).status, 400);
+});
+
+test('an admin can delete a client, only in their own firm', async () => {
+  const made = await north.call('POST', `/api/firms/${north.firmId}/clients`, { name: 'Temporary Client' });
+  const id = made.body.id;
+  await h.upload(north.call, id, [['t.pdf', await h.pdf(agreement)]]);
+  assert.equal((await harbor.call('DELETE', `/api/firms/${north.firmId}/clients/${id}`)).status, 404);
+  assert.equal((await north.call('DELETE', `/api/firms/${harbor.firmId}/clients/${id}`)).status, 404);
+  assert.equal((await north.call('DELETE', `/api/firms/${north.firmId}/clients/${id}`)).status, 200);
+  assert.equal((await north.call('GET', `/api/clients/${id}/documents`)).status, 404);
+  assert.equal((await h.db.one('SELECT count(*)::int AS n FROM documents WHERE client_id=$1', [id])).n, 0);
+});
+
 test('an unsupported question is left unanswered', async () => {
   const a = await ask(harbor.call, harbor.clients.Cedar, 'What is the CEO salary?');
   assert.equal(a.found, false);
@@ -190,7 +333,7 @@ test('unassigned members and other firms are denied every client route', async (
   const [doc] = await docs(north.call, juniper);
   const root = `/api/clients/${juniper}`;
   for (const call of [ravi, harbor.call]) {
-    for (const url of ['/documents', `/documents/${doc.id}`, `/documents/${doc.id}/file`, `/documents/${doc.id}/export`, '/chat']) {
+    for (const url of ['/documents', `/documents/${doc.id}`, `/documents/${doc.id}/file`, `/documents/${doc.id}/export`, '/conversations']) {
       assert.equal((await call('GET', root + url)).status, 404, url);
     }
     assert.equal((await call('POST', `${root}/chat`, { question: 'steel' })).status, 404);

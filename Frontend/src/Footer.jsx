@@ -18,7 +18,7 @@ export default function Footer() {
       palette={PALETTE}
       fontFamily={FONT}
       monoFamily={FONT}
-      height="400px"
+      height="max(400px, calc(240px + 14vw))"
     />
   )
 }
